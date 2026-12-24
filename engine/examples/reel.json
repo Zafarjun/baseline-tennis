@@ -1,0 +1,22 @@
+[
+ {"title": "Your improvement reel", "lines": ["Practice and match, 24 December", "Each shot plays once, then in slow motion", "Yellow label: work on this", "Green label: keep doing this"]},
+ {"title": "1. Backhand: stay down", "lines": ["In practice you were upright on 35% of backhands.", "In games it was 59%, and your swing was 14% slower.", "Sink before the ball arrives and hold it through contact."]},
+ {"video": "110452", "at": 655.1, "title": "Low backhand (practice)", "note": "Knees bent through contact", "good": true},
+ {"video": "115239", "at": 2238.1, "title": "High ball, straight legs (match)", "note": "Left arm drops. Send it back as you swing"},
+ {"video": "115239", "at": 2147.3, "title": "Standing tall (match)", "note": "No knee bend, so the arm does the work"},
+ {"video": "115239", "at": 1638.2, "title": "Standing tall (match)", "note": "Move back earlier, or take it on the rise"},
+ {"title": "2. Forehand: push up into the ball", "lines": ["You turn well and load your legs early.", "Then you stand up before the ball arrives.", "Stay down longer. Push up as you swing, not before."]},
+ {"video": "110452", "at": 620.3, "title": "Loaded, then stands up (practice)", "note": "Legs are straight before the racket moves"},
+ {"video": "115239", "at": 2230.6, "title": "Feet together at contact (match)", "note": "Take one more step to set a wide base"},
+ {"video": "110452", "at": 730.5, "title": "Low and wide (practice)", "note": "This is the base to copy", "good": true},
+ {"title": "3. Serve: use your legs", "lines": ["At least 14 of 26 first serves in the match missed.", "Your toss arm is good. Your legs barely bend.", "Bend as the toss goes up, then drive up to the ball."]},
+ {"video": "115239", "at": 640.3, "title": "First serve (match)", "note": "Racket is still low when the ball peaks"},
+ {"video": "115239", "at": 2217.9, "title": "First serve (match)", "note": "Legs almost straight at the toss"},
+ {"video": "115239", "at": 2603.7, "title": "Miss, then a second serve 8 s later", "note": "Take a full breath and your full routine", "before": 2.0, "after": 10.4, "slow": false},
+ {"title": "4. Practice like a match", "lines": ["In the match you reset after 87% of shots.", "In practice it was only 59%.", "Get back to a wide, ready stance after every ball."]},
+ {"video": "110452", "at": 602.1, "title": "Watching the shot (practice)", "note": "Recover while the ball is travelling"},
+ {"video": "110452", "at": 939.5, "title": "Watching the shot (practice)", "note": "Turn, hit, then move your feet at once"},
+ {"title": "What to keep", "lines": ["Under pressure you get low, reach wide and fight.", "Your match forehands were lower and wider than practice."]},
+ {"video": "113637", "at": 801.8, "title": "Full stretch (first games)", "note": "Great effort and a strong low base", "good": true},
+ {"video": "110452", "at": 334.0, "title": "Wide forehand (practice)", "note": "Low, balanced and through the ball", "good": true}
+]

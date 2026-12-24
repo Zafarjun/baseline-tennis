@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+/videos/
+/work/
+*.mp4
+*.mov
+*.wav
+*.apk
+*.aab
+*.jks
+*.keystore
+.idea/
+.DS_Store
