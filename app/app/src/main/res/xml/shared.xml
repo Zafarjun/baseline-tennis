@@ -1,0 +1,4 @@
+<paths>
+    <files-path name="points" path="sessions/" />
+    <cache-path name="highlights" path="share/" />
+</paths>

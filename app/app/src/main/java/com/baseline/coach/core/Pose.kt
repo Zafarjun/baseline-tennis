@@ -17,8 +17,10 @@ class Pose(val tMs: Long, val k: List<Pt>, val aspect: Float) {
     val shoulderWidth get() = abs(k[5].x - k[6].x)
     val minX get() = k.minOf { it.x }
     val maxX get() = k.maxOf { it.x }
-    /** Far enough from the edge, and big enough, to measure. */
-    val usable get() = length > MIN_LENGTH && minX > 0.005f && maxX < aspect - 0.005f
+    /** Below the bottom edge the tracker only guesses where the feet are, so nothing about the legs can be measured. */
+    val feetSeen get() = footY < 0.985f
+    /** Far enough from the edges, and big enough, to measure. */
+    val usable get() = length > MIN_LENGTH && minX > 0.005f && maxX < aspect - 0.005f && feetSeen
 
     fun mid(a: Int, b: Int) = Pt((k[a].x + k[b].x) / 2, (k[a].y + k[b].y) / 2, minOf(k[a].p, k[b].p))
 

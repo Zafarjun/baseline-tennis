@@ -9,7 +9,7 @@ import java.util.zip.GZIPInputStream
 class RealFootageTest {
     class Footage(val hits: List<Hit>, val poses: List<Pose>)
 
-    private fun load(id: String): Footage {
+    fun load(id: String): Footage {
         val hits = ArrayList<Hit>(); val poses = ArrayList<Pose>()
         GZIPInputStream(javaClass.getResourceAsStream("/$id.txt.gz")!!).bufferedReader().forEachLine { l ->
             val p = l.split(' ')
@@ -19,13 +19,13 @@ class RealFootageTest {
         return Footage(hits, poses)
     }
 
-    private fun play(f: Footage): List<LongRange> {
+    fun play(f: Footage, tune: PlayDetector.Tuning = PlayDetector.Tuning()): List<LongRange> {
         val out = ArrayList<LongRange>(); var from = 0L
         val d = PlayDetector(object : PlayDetector.Listener {
             override fun onStart(fromMs: Long) { from = fromMs }
             override fun onConfirmed(untilMs: Long) {}
             override fun onEnd(untilMs: Long) { out.add(from..untilMs) }
-        })
+        }, tune)
         var h = 0; var p = 0; val end = maxOf(f.hits.last().tMs, f.poses.last().tMs)
         for (now in 0..end step 25) {
             while (p < f.poses.size && f.poses[p].tMs <= now) d.onPose(f.poses[p++])
@@ -40,6 +40,20 @@ class RealFootageTest {
     private val labels = mapOf(
         "110452" to listOf((480..527) to listOf(507..526), (1100..1147) to listOf(1102..1111, 1117..1122), (1380..1427) to listOf(1394..1401, 1418..1426), (330..354) to listOf(330..354)),
         "115239" to listOf((300..360) to listOf(307..326, 345..354), (1200..1260) to listOf(1200..1204, 1210..1212, 1217..1231, 1245..1253), (1800..1820) to listOf(1800..1820)))
+
+    /** Play kept and dead time skipped in the labelled windows, points cut in two, and the share of all three sessions saved. */
+    class Result(val kept: Double, val skipped: Double, val split: Int, val saved: Double) { override fun toString() = "play kept %.0f%%, dead time skipped %.0f%%, points split %d, saved %.0f%% of the recording".format(kept * 100, skipped * 100, split, saved * 100) }
+    fun score(tune: PlayDetector.Tuning): Result {
+        var hit = 0; var missed = 0; var extra = 0; var dead = 0; var split = 0; var saved = 0L; var total = 0L
+        for (id in listOf("113637", "110452", "115239")) {
+            val f = load(id); val r = play(f, tune); saved += r.sumOf { it.last - it.first }; total += maxOf(f.hits.last().tMs, f.poses.last().tMs)
+            for ((w, live) in labels[id] ?: emptyList()) {
+                for (s in w) { val truth = live.any { s in it }; val got = r.any { s * 1000L + 500 in it }; if (truth && got) hit++ else if (truth) missed++ else if (got) extra++ else dead++ }
+                split += live.sumOf { p -> (r.count { it.first < p.last * 1000L && it.last > p.first * 1000L + 1000 } - 1).coerceAtLeast(0) }
+            }
+        }
+        return Result(hit.toDouble() / (hit + missed), dead.toDouble() / (dead + extra), split, saved.toDouble() / total)
+    }
 
     @Test fun savesPlayAndSkipsDeadTime() {
         var hit = 0; var missed = 0; var extra = 0; var dead = 0
@@ -56,6 +70,7 @@ class RealFootageTest {
         println("labelled seconds: play kept $hit, play missed $missed, dead time kept $extra, dead time skipped $dead")
         assertTrue("must keep at least 90% of play", hit >= 0.9 * (hit + missed))
         assertTrue("must skip at least half of dead time", dead >= 0.5 * (dead + extra))
+        val r = score(PlayDetector.Tuning()); println(r); assertTrue("must not cut a point in two", r.split == 0)
     }
 
     @Test fun strokes() {

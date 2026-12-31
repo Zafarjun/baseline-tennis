@@ -9,7 +9,7 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /** Hardware video encoder fed by the camera. Prefers HEVC, which is about 40% smaller than H.264. */
-class VideoEncoder(private val q: Quality, private val out: ClipWriter) {
+class VideoEncoder(q: Quality, fps: Int, private val out: ClipWriter) {
     val codec: MediaCodec
     val surface: Surface
     val mime: String
@@ -23,8 +23,8 @@ class VideoEncoder(private val q: Quality, private val out: ClipWriter) {
             val f = MediaFormat.createVideoFormat(type, q.width, q.height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 // H.264 needs more bits for the same picture.
-                setInteger(MediaFormat.KEY_BIT_RATE, if (type == MediaFormat.MIMETYPE_VIDEO_HEVC) q.videoBps else q.videoBps * 8 / 5)
-                setInteger(MediaFormat.KEY_FRAME_RATE, q.fps)
+                setInteger(MediaFormat.KEY_BIT_RATE, q.videoBps(fps).let { if (type == MediaFormat.MIMETYPE_VIDEO_HEVC) it else it * 8 / 5 })
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
             var c: MediaCodec? = null
@@ -91,13 +91,16 @@ class AudioPipe(private val out: ClipWriter, private val onPcm: (ShortArray, Int
         val pcm = ShortArray(1024); val info = MediaCodec.BufferInfo()
         var frames = 0L
         var start = 0L
+        var read = 0L
         while (running) {
             val n = rec.read(pcm, 0, pcm.size)
             if (n <= 0) continue
-            val now = System.nanoTime() / 1000
-            // Count samples for steady timing, but re-anchor if the microphone stalls.
+            // The microphone's own clock says when these samples were captured. Follow it smoothly so sound stays with the picture
+            // for hours, and jump only if the microphone stalled.
+            val heard = capturedAt(read) ?: (System.nanoTime() / 1000 - n * 1_000_000L / RATE)
+            read += n
             var t = start + frames * 1_000_000 / RATE
-            if (frames == 0L || abs(now - n * 1_000_000L / RATE - t) > 200_000) { start = now - n * 1_000_000L / RATE; frames = 0; t = start }
+            if (frames == 0L || abs(heard - t) > 120_000) { start = heard; frames = 0; t = start } else start += (heard - t) / 64
             frames += n
             onPcm(pcm, n, t)
             val i = codec.dequeueInputBuffer(10_000)
@@ -117,6 +120,11 @@ class AudioPipe(private val out: ClipWriter, private val onPcm: (ShortArray, Int
             }
         }
     }
+
+    private val stamp = AudioTimestamp()
+    /** When sample number [frame] reached the microphone, in System.nanoTime() microseconds. */
+    private fun capturedAt(frame: Long): Long? =
+        if (rec.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && stamp.nanoTime > 0) stamp.nanoTime / 1000 + (frame - stamp.framePosition) * 1_000_000 / RATE else null
 
     fun stop() { running = false; worker.join(500); runCatching { rec.stop() }; rec.release(); runCatching { codec.stop() }; codec.release() }
 

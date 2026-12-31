@@ -1,15 +1,21 @@
 package com.baseline.coach.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,24 +24,45 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.baseline.coach.R
 import com.baseline.coach.core.*
 import com.baseline.coach.record.*
 import kotlinx.coroutines.*
 import java.io.File
 
+/** Volume keys, or a Bluetooth camera remote, which sends the same keys. The record screen listens while it is open. */
+object ScoreKeys { var listener: ((KeyEvent) -> Boolean)? = null }
+
+/** Finishing a recording must complete even if the player swipes the app away. */
+private val finishing = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
 @Composable
-fun RecordScreen(root: File, quality: Quality, kind: String, onDone: (Session?) -> Unit, onCancel: (String?) -> Unit) {
+fun RecordScreen(root: File, quality: Quality, kind: String, onDone: (Session?, String?) -> Unit, onCancel: (String?) -> Unit) {
     val act = LocalContext.current as Activity
     val simulate = remember { act.intent.getBooleanExtra("simulateHits", false) && act.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 }
+    val prefs = remember { act.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf(RecorderState()) }
     var rec by remember { mutableStateOf<SessionRecorder?>(null) }
     var surface by remember { mutableStateOf<Surface?>(null) }
     var stopping by remember { mutableStateOf(false) }
-    val finish = { if (!stopping) { stopping = true; val r = rec; rec = null; scope.launch { onDone(withContext(Dispatchers.Default) { r?.stop() }) } } }
+    val widest = remember { CameraSession.widest(act) }
+    var wide by remember { mutableStateOf(prefs.getBoolean("wide", true)) }
+    var touched by remember { mutableLongStateOf(System.nanoTime()) }
+    var resting by remember { mutableStateOf(false) }
+    val match = kind == "Match"
+
+    fun finish(why: String? = null) {
+        if (stopping) return
+        stopping = true; val r = rec; rec = null
+        val job = finishing.async { r?.stop() }
+        scope.launch { val s = job.await(); if (s == null && why != null) onCancel(why) else onDone(s, why) }
+    }
     BackHandler { finish() }
     DisposableEffect(Unit) {
         // Landscape fits the whole width of the court; portrait loses wide balls.
@@ -43,7 +70,24 @@ fun RecordScreen(root: File, quality: Quality, kind: String, onDone: (Session?) 
         act.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    LaunchedEffect(state.error) { state.error?.let { e -> val r = rec; rec = null; stopping = true; val s = withContext(Dispatchers.Default) { r?.stop() }; if (s != null) onDone(s) else onCancel(e) } }
+    LaunchedEffect(state.stop) { state.stop?.let { finish(it) } }
+
+    // One press: my point. Two quick presses, or volume down: their point. Hold: undo.
+    if (match) DisposableEffect(Unit) {
+        var waiting: Job? = null; var held = false
+        ScoreKeys.listener = listener@{ e ->
+            val r = rec
+            if (r == null || e.keyCode != KeyEvent.KEYCODE_VOLUME_UP && e.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return@listener false
+            if (e.action == KeyEvent.ACTION_DOWN) { if (e.repeatCount == 0) held = false else if (!held && e.eventTime - e.downTime > 700) { held = true; r.undo() } }
+            else if (e.action == KeyEvent.ACTION_UP && !held) {
+                if (e.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) r.point(false)
+                else if (waiting?.isActive == true) { waiting?.cancel(); r.point(false) }
+                else waiting = scope.launch { delay(600); r.point(true) }
+            }
+            true
+        }
+        onDispose { ScoreKeys.listener = null }
+    }
 
     // Start only once the screen has really turned, or clips would be saved in portrait.
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -54,11 +98,20 @@ fun RecordScreen(root: File, quality: Quality, kind: String, onDone: (Session?) 
         @Suppress("DEPRECATION") val turn = act.windowManager.defaultDisplay.rotation
         val d = when (turn) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
         act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
-        try { rec = SessionRecorder(act.applicationContext, root, quality, kind, out, d, simulate) { s -> scope.launch { state = s } } }
+        try { rec = SessionRecorder(act.applicationContext, root, quality, kind, out, d, if (wide) widest else 1f, if (prefs.getBoolean(quality.smoothKey, quality.smoothByDefault) && CameraSession.smooth(act, quality)) 60 else 30, simulate) { s -> scope.launch { state = s } } }
         catch (e: Throwable) { stopping = true; onCancel(e.message ?: "Recording could not start") }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // The preview and a bright screen use about a third of the power, and nobody looks at them during play.
+    LaunchedEffect(rec) { while (rec != null) { delay(1000); if (state.moving) touched = System.nanoTime(); resting = !stopping && System.nanoTime() - touched > REST_AFTER_NS } }
+    LaunchedEffect(resting, rec) {
+        rec?.camera?.setPreview(!resting)
+        act.window.attributes = act.window.attributes.apply { screenBrightness = if (resting) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+    }
+    DisposableEffect(Unit) { onDispose { act.window.attributes = act.window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } } }
+    fun wake() { touched = System.nanoTime(); resting = false }
+
+    Box(Modifier.fillMaxSize().background(Color.Black).clickable(remember { MutableInteractionSource() }, null) { wake() }) {
         AndroidView({ c ->
             SurfaceView(c).apply {
                 holder.setFixedSize(1280, 720)
@@ -71,15 +124,52 @@ fun RecordScreen(root: File, quality: Quality, kind: String, onDone: (Session?) 
             }
         }, Modifier.align(Alignment.Center).fillMaxHeight().aspectRatio(16f / 9f))
 
-        val chip = Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xB3000000)).padding(horizontal = 14.dp, vertical = 8.dp)
-        Column(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(16.dp).then(chip)) {
-            Text(if (stopping) "Analysing" else if (state.live) "Saving this point" else "Watching, not saving", color = if (state.live) Color(0xFFD7F04B) else Color.White, fontWeight = FontWeight.Bold)
-            Text("${clock(state.playMs)} saved of ${clock(state.elapsedMs)}, ${size(state.bytes)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-        }
-        if (!state.playerSeen && !stopping && !state.live) Text("Stand on the baseline to check you're in the picture", Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 80.dp).then(chip), color = Color.White)
-        Row(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FilledTonalButton({ rec?.setNearSide(!state.nearSide) }, enabled = !stopping) { Text(if (state.nearSide) "I'm at this end" else "I'm at the far end") }
-            Button({ finish() }, enabled = !stopping) { Text("Finish") }
+        val panel = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xB80B1524))
+        val setUp = state.clips == 0 && !state.live && state.score.isStart
+        if (resting) Box(Modifier.fillMaxSize().background(Color.Black)) else if (setUp && !stopping) CourtGuide(Modifier.align(Alignment.Center).fillMaxHeight().aspectRatio(16f / 9f))
+
+        if (resting) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (match) {
+                Text(state.score.gameLine, color = Color.White, fontFamily = Numerals, fontSize = 64.sp, lineHeight = 70.sp)
+                Text(state.score.call, color = Ball, fontFamily = Numerals, fontSize = 130.sp, lineHeight = 136.sp)
+            }
+            Text("${if (state.live) "Saving this point" else "Watching"}. ${state.clips} saved. Tap for the camera.", color = Color(0xFFA9B8CC))
+        } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                Row(panel.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(if (state.live) Ball else Color(0xFF8ABAF0)))
+                    Column(Modifier.padding(start = 12.dp)) {
+                        Text(if (stopping) "Saving your session" else if (state.moving) "Hold the phone still" else if (state.live) "Saving this point" else "Ready, waiting for play", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("${state.clips} points, ${size(state.bytes)}", color = Color(0xFFC6D2E2), style = MaterialTheme.typography.bodySmall)
+                        if (state.hot) Text("Phone is hot. Shade it if you can.", color = Color(0xFFFFB74D), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (widest < 1f && !stopping) Row(panel.padding(4.dp)) {
+                    for (w in listOf(true, false)) Box(Modifier.size(48.dp).clip(CircleShape).background(if (w == wide) Color.White else Color.Transparent)
+                        .selectable(w == wide, role = Role.RadioButton) { wide = w; prefs.edit().putBoolean("wide", w).apply(); rec?.camera?.setZoom(if (w) widest else 1f); wake() }, Alignment.Center) {
+                        Text(if (w) "%.1fx".format(widest) else "1x", color = if (w == wide) Color(0xFF0B1524) else Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Button({ finish() }, Modifier.height(56.dp), enabled = !stopping, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0B1524))) { Text("Finish", fontWeight = FontWeight.Bold) }
+            }
+            Spacer(Modifier.weight(1f))
+            if (setUp && !stopping) Text((if (state.playerSeen) "You're in the picture. " else "") + "Fit both sidelines and your baseline in the picture, with some floor below the baseline." + if (match) " Volume up scores your point, volume down theirs." else "",
+                panel.align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 10.dp), color = Color.White, style = MaterialTheme.typography.bodyMedium)
+            if (match && !stopping) Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                val big = Modifier.weight(1f).height(76.dp)
+                Button({ rec?.point(true); wake() }, big, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Ball, contentColor = OnBall)) { Text("My point", fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                Row(panel.height(76.dp).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(state.score.gameLine, color = Color.White, fontFamily = Numerals, fontSize = 18.sp, lineHeight = 22.sp)
+                        Text(state.score.call, color = Ball, fontFamily = Numerals, fontSize = 32.sp, lineHeight = 36.sp)
+                    }
+                    IconButton({ rec?.undo(); wake() }) { Icon(R.drawable.ic_undo, "Undo the last point", tint = Color.White) }
+                }
+                Button({ rec?.point(false); wake() }, big, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F4A7D), contentColor = Color.White)) { Text("Their point", fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+            }
         }
     }
 }
+
+private const val REST_AFTER_NS = 20_000_000_000L

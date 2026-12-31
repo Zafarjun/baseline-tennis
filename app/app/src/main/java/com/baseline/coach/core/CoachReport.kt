@@ -21,6 +21,10 @@ object Coach {
         val ground = all.filter { it.type == StrokeType.FOREHAND || it.type == StrokeType.BACKHAND }
         val f = ArrayList<Finding>(); val good = ArrayList<String>()
 
+        val cut = share(s.strokes) { !it.measured }
+        if (s.strokes.size >= MIN && cut >= .3f) f.add(Finding("Get your feet in the picture", "You were partly out of the picture on ${pc(cut)} of ${s.strokes.size} strokes, usually at the feet, so your legs could not be measured on those.",
+            "Use the wide lens, tilt the phone down until there is floor below your baseline, or move it further back.", s.strokes.filter { !it.measured }.take(4).map { it.tMs }, 2f))
+
         for (t in listOf(StrokeType.BACKHAND, StrokeType.FOREHAND)) {
             val g = ground.filter { it.type == t }; if (g.size < MIN) continue
             val name = t.label.lowercase(); val up = share(g) { it.drop < UPRIGHT }
@@ -59,7 +63,8 @@ object Coach {
                 "Twice a week: 10 rounds of 20 seconds of side to side sprints, with 20 seconds of rest.", b.sortedBy { it.drop }.take(4).map { it.tMs }, lost))
             else good.add("Your legs and swing held up to the end.")
         }
-        val rally = s.clips.sortedByDescending { c -> s.strokes.count { it.tMs in c.startMs..c.endMs } * 10_000L + c.durationMs }
+        // The longest exchanges, by strokes seen and then by impacts heard. Clips of the phone being moved are not tennis.
+        val rally = s.clips.filter { !it.handled }.sortedByDescending { c -> s.strokes.count { it.tMs in c.startMs..c.endMs } * 10_000L + c.hits * 1000L + c.durationMs }
         return Report(f.sortedByDescending { it.weight }.take(4), good.take(3), rally.take(5).sortedBy { it.startMs }, compare(s, previous))
     }
 

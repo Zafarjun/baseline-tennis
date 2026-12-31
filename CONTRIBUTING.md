@@ -31,8 +31,9 @@ Bug reports, court test results and code are all welcome. For anything large, op
 
 ## Good places to start
 
-- Share or export a clip. The app can't do this yet.
-- Take sound times from the microphone's own timestamps (`AudioPipe` in `Encoders.kt`). They are estimated now, and only corrected once they are 0.2 s out.
+- Notice a change of ends, so strokes always belong to the same player.
+- Hear soft shots from the far end without picking up the next court.
+- Use less battery while waiting between points.
 - Record better sound: it is mono at 64 kbps.
 - Skip ball bouncing before a serve, the most common dead time still saved.
 - Tell fast forehands from serves in `StrokeAnalyzer.kt`.

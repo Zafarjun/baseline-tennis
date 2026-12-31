@@ -5,9 +5,17 @@ import kotlin.math.max
 /**
  * Decides when the ball is in play from two live signals: impacts heard by the microphone and the
  * near player's swing. A point opens on a real stroke (or a steady rally rhythm when the player is
- * out of view) and closes when nothing has happened for [QUIET_MS].
+ * out of view) and closes when nothing has happened for [Tuning.quietMs].
  */
-class PlayDetector(private val listener: Listener) {
+class PlayDetector(private val listener: Listener, private val tune: Tuning = Tuning()) {
+    /**
+     * How patient to be. A high lob can take four seconds to come down, so closing sooner than that cuts points in half.
+     * [preMs] and [tailMs] are kept either side of the ball; [chainMs] is how long other impacts can carry a point without a stroke.
+     * Drop shots are quiet and hit with a slow swing, so once a point is on, a swing of [touch] with any impact counts,
+     * and so does running at [run] body lengths a second.
+     */
+    class Tuning(val preMs: Long = 2500, val tailMs: Long = 2500, val quietMs: Long = 6000, val chainMs: Long = 4500, val touch: Float = 1.4f, val run: Float = 1.25f)
+
     interface Listener {
         fun onStart(fromMs: Long)
         /** Play is confirmed up to [untilMs]; later footage is still undecided. */
@@ -19,11 +27,13 @@ class PlayDetector(private val listener: Listener) {
     private val swings = ArrayDeque<Swing>()
     private val pending = ArrayDeque<Hit>()
     private val recent = ArrayDeque<Hit>()
+    private val track = ArrayDeque<Pose>()
     private var last: Pose? = null
     private var liveFrom = -1L
     private var anchor = 0L       // last strong evidence
     private var until = 0L        // confirmed end of play
     private var lastEnd = Long.MIN_VALUE / 2
+    private var movedAt = Long.MIN_VALUE / 2
     val live get() = liveFrom >= 0
 
     fun onPose(p: Pose) {
@@ -34,15 +44,24 @@ class PlayDetector(private val listener: Listener) {
         if (dt <= 0f || dt > 0.3f) return
         swings.addLast(Swing(p.tMs, swingSpeed(q, p, dt)))
         while (swings.isNotEmpty() && swings.first().t < p.tMs - 3000) swings.removeFirst()
+        track.addLast(p); while (track.first().tMs < p.tMs - RUN_MS - 250) track.removeFirst()
+        val from = track.lastOrNull { it.tMs <= p.tMs - RUN_MS } ?: return
+        if (live && p.tMs - anchor < tune.chainMs && runSpeed(from, p) >= tune.run) extend(p.tMs)
     }
 
     fun onHit(h: Hit) { pending.addLast(h) }
+
+    /** The phone itself moved: someone is setting it up or picking it up, so nothing heard or seen counts. */
+    fun onMoved(tMs: Long) {
+        movedAt = tMs; swings.clear(); track.clear(); pending.clear(); recent.clear()
+        if (live) { val end = max(liveFrom, minOf(until, tMs - 300)); liveFrom = -1; lastEnd = end; listener.onEnd(end) }
+    }
 
     /** Call a few times a second with the current time. */
     fun tick(now: Long) {
         // Wait a moment after each impact so the follow-through has been seen.
         while (pending.isNotEmpty() && pending.first().tMs <= now - SETTLE_MS) judge(pending.removeFirst())
-        if (live && now - max(anchor, until - TAIL_MS) > QUIET_MS) {
+        if (live && now - max(anchor, until - tune.tailMs) > tune.quietMs) {
             val end = until; liveFrom = -1; lastEnd = end; recent.clear(); listener.onEnd(end)
         }
     }
@@ -50,21 +69,25 @@ class PlayDetector(private val listener: Listener) {
     fun finish(now: Long) { tick(now + SETTLE_MS); if (live) { val end = minOf(until, now); liveFrom = -1; listener.onEnd(end) } }
 
     private fun judge(h: Hit) {
+        if (h.tMs - movedAt < HANDLED_MS) return
         recent.addLast(h); while (recent.first().tMs < h.tMs - 9000) recent.removeFirst()
         val near = swings.filter { it.t in h.tMs - 350..h.tMs + 350 }
         val stroke = h.level >= 10f && (near.maxOfOrNull { it.speed } ?: 0f) >= SWING
         val unseen = near.isEmpty()
         if (!live) {
             if (stroke || (unseen && rhythm(h))) {
-                liveFrom = max(h.tMs - PRE_MS, lastEnd); anchor = h.tMs; until = h.tMs + TAIL_MS
+                liveFrom = max(h.tMs - tune.preMs, lastEnd); anchor = h.tMs; until = h.tMs + tune.tailMs
                 listener.onStart(liveFrom); listener.onConfirmed(until)
             }
             return
         }
         // Other impacts (the opponent, a bounce) extend a point but cannot keep it alive for long.
-        if (stroke || (unseen && h.level >= LOUD)) anchor = h.tMs
-        if (stroke || h.level >= 12f && h.tMs - anchor < 4500) { until = max(until, h.tMs + TAIL_MS); listener.onConfirmed(until) }
+        val touch = (near.maxOfOrNull { it.speed } ?: 0f) >= tune.touch && h.tMs - anchor < tune.quietMs
+        if (stroke || touch || (unseen && h.level >= LOUD)) anchor = h.tMs
+        if (stroke || touch || h.level >= 12f && h.tMs - anchor < tune.chainMs) extend(h.tMs)
     }
+
+    private fun extend(t: Long) { if (t + tune.tailMs > until) { until = t + tune.tailMs; listener.onConfirmed(until) } }
 
     /** Three or more impacts spaced like a rally, at least one of them close by. */
     private fun rhythm(h: Hit): Boolean {
@@ -75,8 +98,11 @@ class PlayDetector(private val listener: Listener) {
     }
 
     companion object {
-        const val PRE_MS = 2500L; const val TAIL_MS = 1800L; const val QUIET_MS = 4200L; const val SETTLE_MS = 450L
-        const val SWING = 2.6f; const val LOUD = 17f
+        const val SETTLE_MS = 450L; const val HANDLED_MS = 2500L
+        const val SWING = 2.6f; const val LOUD = 17f; const val RUN_MS = 500L
+
+        /** How fast the player covers ground, in body lengths a second. Moving up or down the picture is moving away or closer, which looks slower than it is. */
+        fun runSpeed(a: Pose, b: Pose) = kotlin.math.hypot(b.hips.x - a.hips.x, (b.hips.y - a.hips.y) * 3) / ((a.length + b.length) / 2) / ((b.tMs - a.tMs) / 1000f)
 
         /** Fastest wrist, relative to the shoulders, in body lengths per second. */
         fun swingSpeed(a: Pose, b: Pose, dt: Float): Float {
