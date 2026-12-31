@@ -10,8 +10,9 @@ import java.io.File
 class SessionTest {
     @get:Rule val tmp = TemporaryFolder()
     private fun session(): Session {
-        val d = tmp.newFolder("1798683142372")
-        val s = Session(d, Quality.SAVER, 1798683142372, "Match", 60_000)
+        val at = java.util.GregorianCalendar(2026, 11, 30, 12, 0).timeInMillis   // midday, so the date is the same in every time zone
+        val d = tmp.newFolder(at.toString())
+        val s = Session(d, Quality.SAVER, at, "Match", 60_000)
         for (i in 1..3) { File(d, "clip_00$i.mp4").writeText("video"); s.clips.add(Clip("clip_00$i.mp4", i * 10_000L, i * 10_000L + 6000, 5)) }
         s.save(); return s
     }
