@@ -10,16 +10,16 @@ class ScoreTest {
 
     @Test fun callsPointsAsOnCourt() {
         assertEquals("0-0, 0-0", play("").toString())
-        assertEquals("30-15", play("mtm").call); assertEquals("40-0", play("mmm").call)
-        assertEquals("Deuce", play("mmmttt").call); assertEquals("Ad me", play("mmmttt m").call); assertEquals("Ad them", play("mmmttt t").call)
-        assertEquals("Deuce", play("mmmttt mt").call); assertEquals("1-0, 0-0", play("mmmttt mm").toString())
+        assertEquals("30-15", play("mtm").call("me", "them")); assertEquals("40-0", play("mmm").call("me", "them"))
+        assertEquals("Deuce", play("mmmttt").call("me", "them")); assertEquals("Advantage me", play("mmmttt m").call("me", "them")); assertEquals("Advantage them", play("mmmttt t").call("me", "them"))
+        assertEquals("Deuce", play("mmmttt mt").call("me", "them")); assertEquals("1-0, 0-0", play("mmmttt mm").toString())
     }
 
     @Test fun winsSetsByTwoGamesOrATiebreak() {
         assertEquals("6-4  0-0", play(games("mmmmmttttm")).gameLine)
         assertEquals("6-5", play(games("mmmmmtttttm")).gameLine); assertEquals("7-5  0-0", play(games("mmmmmtttttmm")).gameLine)
         val six = play(games("mmmmmtttttmt")); assertTrue(six.tiebreak)
-        assertEquals("6-1", "mmmmmmt".fold(six) { s, c -> s.plus(c == 'm') }.call)
+        assertEquals("6-1", "mmmmmmt".fold(six) { s, c -> s.plus(c == 'm') }.call("me", "them"))
         assertEquals("7-6  0-0", "mmmmmmtm".fold(six) { s, c -> s.plus(c == 'm') }.gameLine)
         assertEquals("6-6", "mmmmmmtttttt".fold(six) { s, c -> s.plus(c == 'm') }.gameLine.takeLast(3))
     }

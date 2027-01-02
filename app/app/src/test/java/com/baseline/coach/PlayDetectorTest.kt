@@ -50,4 +50,22 @@ class PlayDetectorTest {
         }
         assertEquals(1, n); assertTrue("ends $end", end >= 13_600 + 2400)
     }
+
+    /** A stroke at 10 s, then a sprint out of the picture from 11 s. The ball is still in play: heard, but not loud, until [lastHit]. */
+    private fun chase(lastHit: Double, back: Double?): List<LongRange> {
+        val out = ArrayList<LongRange>(); var from = 0L
+        val d = PlayDetector(object : PlayDetector.Listener { override fun onStart(fromMs: Long) { from = fromMs }; override fun onConfirmed(untilMs: Long) {}; override fun onEnd(untilMs: Long) { out.add(from..untilMs) } })
+        val hits = listOf(10.0, 11.2, 12.6, 14.0, 15.4, 16.8).filter { it <= lastHit }.map { (it * 1000).toLong() }
+        for (now in 0L..40_000 step 25) {
+            val t = now / 1000.0; val seen = t < 11.8 || back != null && t > back
+            if (now % 100 == 0L && seen) d.onPose(pose(now, if (t < 11) .8f else .8f + (t - 11).toFloat() * .4f, if (now in 9_800..10_200) .03f + (now - 9_800) / 100 * .16f else .03f))
+            if (now in hits) d.onHit(Hit(now, if (now == 10_000L) 20f else 13f))
+            d.tick(now)
+        }
+        d.finish(40_000); return out
+    }
+
+    @Test fun runningOutOfThePictureDoesNotEndThePoint() { val p = chase(16.8, 17.5); assertEquals(1, p.size); assertTrue("ends ${p[0].last}", p[0].last >= 16_800 + 2000) }
+
+    @Test fun aPlayerWhoWalksOffDoesNotFilmForever() { val p = chase(11.2, null); assertEquals(1, p.size); assertTrue("ends ${p[0].last}", p[0].last in 14_000..21_000) }
 }

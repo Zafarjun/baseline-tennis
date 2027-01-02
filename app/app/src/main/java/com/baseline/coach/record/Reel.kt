@@ -50,4 +50,46 @@ object Reel {
         } finally { runCatching { mux.release() }; if (!ok) out.delete() }
         return starts
     }
+
+    /** Copies a video with its sound moved [lateMs] earlier. Nothing is re-encoded: only the times change. Returns false if anything went missing. */
+    fun retime(source: File, lateMs: Long, out: File): Boolean {
+        val x = MediaExtractor(); val mux = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); var ok = false
+        try {
+            x.setDataSource(source.path); val f = (0 until x.trackCount).map { x.getTrackFormat(it) }; val sound = f.map { it.getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
+            f.firstOrNull { it.containsKey(MediaFormat.KEY_ROTATION) }?.let { mux.setOrientationHint(it.getInteger(MediaFormat.KEY_ROTATION)) }
+            val to = f.map { mux.addTrack(it) }; f.indices.forEach { x.selectTrack(it) }; mux.start()
+            val buf = ByteBuffer.allocate(4 shl 20); val info = MediaCodec.BufferInfo(); var read = 0L; var written = 0L
+            while (true) {
+                val n = x.readSampleData(buf, 0); if (n < 0) break
+                val k = x.sampleTrackIndex; val t = x.sampleTime - if (sound[k]) lateMs * 1000 else 0; read += n
+                if (t >= 0) { info.set(0, n, t, if (x.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0); mux.writeSampleData(to[k], buf, info); written += n }
+                x.advance()
+            }
+            mux.stop(); ok = written > 0 && read - written < lateMs * 40 && out.length() > written
+            return ok
+        } finally { x.release(); runCatching { mux.release() }; if (!ok) out.delete() }
+    }
+
+    /**
+     * Copies part of a video, without re-encoding, from the last complete picture at or before [fromMs]. Returns where the copy really starts and ends.
+     */
+    fun cut(source: File, fromMs: Long, toMs: Long, out: File): Pair<Long, Long> {
+        val x = MediaExtractor(); val mux = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); var ok = false
+        try {
+            x.setDataSource(source.path); val f = (0 until x.trackCount).map { x.getTrackFormat(it) }
+            val v = f.indexOfFirst { it.getString(MediaFormat.KEY_MIME)!!.startsWith("video/") }; val a = f.indexOfFirst { it.getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }; check(v >= 0)
+            // Find the whole picture to start from, then take picture and sound from there on.
+            x.selectTrack(v); x.seekTo(fromMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val start = x.sampleTime.coerceAtLeast(0); if (a >= 0) x.selectTrack(a); x.seekTo(start, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            if (f[v].containsKey(MediaFormat.KEY_ROTATION)) mux.setOrientationHint(f[v].getInteger(MediaFormat.KEY_ROTATION))
+            val video = mux.addTrack(f[v]); val audio = if (a >= 0) mux.addTrack(f[a]) else -1; mux.start()
+            val buf = ByteBuffer.allocate(4 shl 20); val info = MediaCodec.BufferInfo(); var end = start
+            while (true) {
+                val n = x.readSampleData(buf, 0); if (n < 0) break
+                val t = x.sampleTime; if (t > toMs * 1000 + 100_000) break
+                if (t in start..toMs * 1000) { info.set(0, n, t - start, if (x.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0); mux.writeSampleData(if (x.sampleTrackIndex == v) video else audio, buf, info); if (x.sampleTrackIndex == v) end = t }
+                x.advance()
+            }
+            mux.stop(); ok = true; return start / 1000 to end / 1000
+        } finally { x.release(); runCatching { mux.release() }; if (!ok) out.delete() }
+    }
 }

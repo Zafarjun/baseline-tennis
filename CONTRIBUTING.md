@@ -24,20 +24,28 @@ Bug reports, court test results and code are all welcome. For anything large, op
 
 | Folder | What it does |
 |---|---|
-| `app/.../core` | Hit detection, play detection, stroke measurement and coaching advice. Plain Kotlin, tested without a phone |
+| `app/.../core` | Play detection, ball and court tracking, scoring, stroke measurement and coaching advice. Plain Kotlin, tested without a phone |
 | `app/.../record` | Camera, microphone, encoders and saving clips |
 | `app/.../ui` | Screens |
 | `engine` | Desktop scripts used to work out and check the method |
 
 ## Good places to start
 
-- Notice a change of ends, so strokes always belong to the same player.
+- Decide who won a point more reliably. Serves, sides and games are mostly right; the last shot of a rally often is not.
+- Notice serves from the far end that are not returned.
+- Call balls at the far end more reliably, where a few pixels decide between in and out.
+- Notice a change of ends when players wear similar clothes.
+- Draw the scoreboard into shared videos.
 - Hear soft shots from the far end without picking up the next court.
 - Use less battery while waiting between points.
 - Record better sound: it is mono at 64 kbps.
 - Skip ball bouncing before a serve, the most common dead time still saved.
 - Tell fast forehands from serves in `StrokeAnalyzer.kt`.
 - Try it on phones and courts it has not seen, and report what it missed.
+
+## Originality
+
+Learn what players need from other tennis apps, but don't copy them. Names, wording, layouts, artwork and code here must be our own.
 
 ## Privacy
 

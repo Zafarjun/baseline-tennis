@@ -11,11 +11,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.pose.*
-import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 import com.baseline.coach.core.Pose
-import com.baseline.coach.core.Pt
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,7 +26,7 @@ class CameraSession(ctx: Context, private val preview: Surface, private val enco
     private val id = backCamera(mgr)
     private val chars = mgr.getCameraCharacteristics(id)
     private val rotation = rotationFor(ctx, displayDegrees)
-    private val detector = PoseDetection.getClient(PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.STREAM_MODE).build())
+    private val watcher = Watcher()
     private val busy = AtomicBoolean(false)
     // Cameras often limit small pictures to 30 a second, and that would hold back the video too.
     private val reader = if (fps > 30) ImageReader.newInstance(1280, 720, ImageFormat.YUV_420_888, 3) else ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3)
@@ -50,10 +46,9 @@ class CameraSession(ctx: Context, private val preview: Surface, private val enco
             // About 12 poses a second is enough to see a stroke and keeps the phone cool.
             if (closed || now - lastPose < poseEveryMs || !busy.compareAndSet(false, true)) { img.close(); return@setOnImageAvailableListener }
             lastPose = now
-            val w = if (rotation % 180 == 0) img.width else img.height
-            val h = if (rotation % 180 == 0) img.height else img.width
-            detector.process(InputImage.fromMediaImage(img, rotation))
-                .addOnSuccessListener { p -> if (!closed) convert(p, now, w, h)?.let(onPose) }
+            val j = runCatching { watcher.look(img, rotation) }.getOrElse { Log.w("Baseline", "A picture could not be searched", it); img.close(); busy.set(false); return@setOnImageAvailableListener }
+            j.task.addOnSuccessListener { p -> if (!closed) watcher.take(j, p, now)?.let(onPose) }
+                .addOnFailureListener { if (!closed) watcher.take(j, null, now) }
                 .addOnCompleteListener { img.close(); busy.set(false) }
         }, handler)
         mgr.openCamera(id, object : CameraDevice.StateCallback() {
@@ -123,22 +118,18 @@ class CameraSession(ctx: Context, private val preview: Surface, private val enco
     fun close() {
         closed = true
         runCatching { device?.close() }
-        handler.post { reader.close(); detector.close(); thread.quitSafely() }
+        handler.post { reader.close(); watcher.close(); thread.quitSafely() }
     }
 
     companion object {
         private fun backCamera(m: CameraManager) = m.cameraIdList.firstOrNull { m.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
             ?: m.cameraIdList.firstOrNull() ?: error("No camera found")
 
-        fun convert(p: com.google.mlkit.vision.pose.Pose, t: Long, w: Int, h: Int): Pose? {
-            if (p.allPoseLandmarks.isEmpty()) return null
-            // Same joint order as the COCO model used by the desktop engine.
-            val ids = intArrayOf(PoseLandmark.NOSE, PoseLandmark.LEFT_EYE, PoseLandmark.RIGHT_EYE, PoseLandmark.LEFT_EAR, PoseLandmark.RIGHT_EAR,
-                PoseLandmark.LEFT_SHOULDER, PoseLandmark.RIGHT_SHOULDER, PoseLandmark.LEFT_ELBOW, PoseLandmark.RIGHT_ELBOW, PoseLandmark.LEFT_WRIST, PoseLandmark.RIGHT_WRIST,
-                PoseLandmark.LEFT_HIP, PoseLandmark.RIGHT_HIP, PoseLandmark.LEFT_KNEE, PoseLandmark.RIGHT_KNEE, PoseLandmark.LEFT_ANKLE, PoseLandmark.RIGHT_ANKLE)
-            // Heights are the unit for both axes, so angles and distances are not stretched.
-            return Pose(t, ids.map { i -> p.getPoseLandmark(i)!!.let { Pt(it.position.x / h, it.position.y / h, it.inFrameLikelihood) } }, w.toFloat() / h)
-        }
+        /** The focal length at a zoom, in picture heights of a 16:9 video, or 0 if the phone does not say. */
+        fun lens(ctx: Context, zoom: Float): Double = runCatching {
+            val m = ctx.getSystemService(CameraManager::class.java); val c = m.getCameraCharacteristics(backCamera(m))
+            c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)!!.min() / c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!.width * 16.0 / 9 * zoom
+        }.getOrNull()?.takeIf { it in .3..3.0 } ?: 0.0
 
         /** The widest zoom this phone offers, for example 0.6 with an ultra-wide lens, or 1 without. */
         fun widest(ctx: Context): Float = runCatching {

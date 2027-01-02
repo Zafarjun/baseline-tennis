@@ -114,7 +114,7 @@ class AudioPipe(private val out: ClipWriter, private val onPcm: (ShortArray, Int
                 if (o < 0) break
                 if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                     val b = codec.getOutputBuffer(o)!!; b.position(info.offset); b.limit(info.offset + info.size)
-                    val d = ByteArray(info.size); b.get(d); out.add(Sample(info.presentationTimeUs, false, true, d))
+                    val d = ByteArray(info.size); b.get(d); out.add(Sample(info.presentationTimeUs - DELAY_US, false, true, d))
                 }
                 codec.releaseOutputBuffer(o, false)
             }
@@ -128,5 +128,9 @@ class AudioPipe(private val out: ClipWriter, private val onPcm: (ShortArray, Int
 
     fun stop() { running = false; worker.join(500); runCatching { rec.stop() }; rec.release(); runCatching { codec.stop() }; codec.release() }
 
-    companion object { const val RATE = 44_100 }
+    companion object {
+        const val RATE = 44_100
+        /** AAC comes out of its encoder two frames after it went in, but is stamped as if it did not, so uncorrected sound runs 46 ms behind the picture. Measured with ProbeActivity. */
+        const val DELAY_US = 2048 * 1_000_000L / RATE
+    }
 }

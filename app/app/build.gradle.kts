@@ -7,11 +7,14 @@ android {
     namespace = "com.baseline.coach"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.baseline.coach"
+        // "./gradlew assembleDebug -Pside" builds a second app that installs next to the real one, for trying things out without touching recordings.
+        applicationId = if (project.hasProperty("side")) "com.baseline.coach.side" else "com.baseline.coach"
         minSdk = 29; targetSdk = 36
-        versionCode = 2; versionName = "0.2.0"
+        versionCode = 4; versionName = "0.3.1"
     }
     buildFeatures { compose = true }
+// Android runs debuggable apps without its optimiser, several times slower. "-Pfast" keeps the test tools but lets it work at full speed.
+    buildTypes { debug { isDebuggable = !project.hasProperty("fast") } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     testOptions { unitTests.all { it.testLogging { showStandardStreams = true } } }
 }

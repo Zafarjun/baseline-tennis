@@ -11,13 +11,17 @@ import kotlin.math.sqrt
 
 /** [stop] is set when the recording has to end by itself, with the reason in words for the player. */
 data class RecorderState(val live: Boolean = false, val elapsedMs: Long = 0, val playMs: Long = 0, val bytes: Long = 0, val clips: Int = 0,
-                         val playerSeen: Boolean = false, val moving: Boolean = false, val hot: Boolean = false, val score: Score = Score(), val stop: String? = null)
+                         val playerSeen: Boolean = false, val moving: Boolean = false, val hot: Boolean = false, val board: Board = Board(Session.PLAYER_A, Session.PLAYER_B, Score()),
+                         val marks: Int = 0, val judging: Boolean = false, val stop: String? = null)
+
+/** What the player chose before recording. */
+data class Plan(val quality: Quality, val fps: Int, val kind: String, val doubles: Boolean, val a: String, val b: String, val auto: Boolean)
 
 /** Runs one recording: watches continuously, saves only points. */
-class SessionRecorder(private val ctx: Context, root: File, quality: Quality, private val kind: String, preview: Surface, displayDegrees: Int, zoom: Float, fps: Int,
+class SessionRecorder(private val ctx: Context, root: File, private val plan: Plan, preview: Surface, displayDegrees: Int, zoom: Float,
                       private val simulateHits: Boolean = false, private val onState: (RecorderState) -> Unit) : PlayDetector.Listener, SensorEventListener {
     private val startMs = System.nanoTime() / 1_000_000
-    val session = System.currentTimeMillis().let { Session(File(root, it.toString()).apply { mkdirs() }, quality, it, kind) }
+    val session = System.currentTimeMillis().let { Session(File(root, it.toString()).apply { mkdirs() }, plan.quality, it, plan.kind, doubles = plan.doubles).apply { auto = plan.auto; lens = CameraSession.lens(ctx, zoom); players(plan.a, plan.b) } }
     private val lock = Any()
     private val detector = PlayDetector(this)
     private var state = RecorderState()
@@ -26,6 +30,11 @@ class SessionRecorder(private val ctx: Context, root: File, quality: Quality, pr
     private var movedMs = -10_000L
     private var pendingOpen = -1L
     private var confirmed = 0L
+
+    /** Judges points between points, on one unhurried thread. It may fall behind in a long rally and catch up later; what is left is judged after the match. */
+    private val umpire = java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue()) { Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); it.run() }, "umpire") }
+    private val watcher = ClipAnalyzer()
+    @Volatile private var board = session.board()
 
     private val writer: ClipWriter
     private val video: VideoEncoder
@@ -36,7 +45,7 @@ class SessionRecorder(private val ctx: Context, root: File, quality: Quality, pr
     private val heat = PowerManager.OnThermalStatusChangedListener { t ->
         // Look for the player less often as the phone warms up, before Android slows everything down.
         camera.poseEveryMs = if (t >= PowerManager.THERMAL_STATUS_SEVERE) 300 else if (t >= PowerManager.THERMAL_STATUS_MODERATE) 160 else 80
-        camera.setFps(if (t >= PowerManager.THERMAL_STATUS_SEVERE) 30 else fps)
+        camera.setFps(if (t >= PowerManager.THERMAL_STATUS_SEVERE) 30 else plan.fps)
         synchronized(lock) { state = state.copy(hot = t >= PowerManager.THERMAL_STATUS_SEVERE) }
     }
     private val battery = object : BroadcastReceiver() {
@@ -54,12 +63,13 @@ class SessionRecorder(private val ctx: Context, root: File, quality: Quality, pr
             writer = ClipWriter(session.dir, rot) { c ->
                 val clip = Clip(c.file, c.startMs - startMs, c.endMs - startMs, c.bytes)
                 synchronized(session) { session.clips.add(clip); session.totalMs = now() - startMs; session.save() }
+                if (session.keepsScore) umpire { if (!state.hot) watcher.judge(session, clip) }
             }
-            v = VideoEncoder(quality, fps, writer); video = v; opened.add { v.stop() }
+            v = VideoEncoder(plan.quality, plan.fps, writer); video = v; opened.add { v.stop() }
             val hd = HitDetector(AudioPipe.RATE) { h -> synchronized(lock) { detector.onHit(h) } }
             audio = AudioPipe(writer) { pcm, n, t -> hd.process(pcm, n, t); tick() }
             opened.add { audio.stop() }
-            camera = CameraSession(ctx, preview, video.surface, displayDegrees, zoom, fps, ::onPose) { end(it) }
+            camera = CameraSession(ctx, preview, video.surface, displayDegrees, zoom, plan.fps, ::onPose) { end(it) }
             camera.open()
         } catch (e: Throwable) { opened.reversed().forEach { runCatching { it() } }; session.dir.deleteRecursively(); throw e }
         sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let { sensors.registerListener(this, it, 100_000) }
@@ -68,6 +78,7 @@ class SessionRecorder(private val ctx: Context, root: File, quality: Quality, pr
     }
 
     private fun now() = System.nanoTime() / 1_000_000
+    fun nowMs() = now() - startMs
 
     // The phone stands still during play, so any real turning means it is being set up or picked up.
     private var turning = 0
@@ -78,9 +89,22 @@ class SessionRecorder(private val ctx: Context, root: File, quality: Quality, pr
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 
-    /** The score is kept by the player, from the screen, the volume keys or a Bluetooth camera remote. */
-    fun point(me: Boolean) { synchronized(session) { session.results.add(PointResult(now() - startMs, me)); session.save() }; push(force = true) }
-    fun undo() { synchronized(session) { session.results.removeLastOrNull(); session.save() }; push(force = true) }
+    /** Does [work] on the umpire's thread, then works out the score again. */
+    private fun umpire(work: () -> Unit) {
+        runCatching { umpire.execute {
+            synchronized(lock) { state = state.copy(judging = true) }
+            runCatching { work(); board = session.board() }.onFailure { android.util.Log.w("Baseline", "The live score skipped a point", it) }
+            synchronized(lock) { state = state.copy(judging = umpire.queue.isNotEmpty()) }; push(force = true)
+        } }
+    }
+
+    /** Changes the lens. Where the camera seemed to stand no longer holds. */
+    fun zoom(z: Float) { synchronized(session) { session.lens = CameraSession.lens(ctx, z); session.court = null }; camera.setZoom(z) }
+
+    /** The player can always overrule the score, from the screen, the volume keys or a Bluetooth camera remote. */
+    fun point(a: Boolean) { synchronized(session) { session.results.add(PointResult(now() - startMs, a)); session.save() }; rescore() }
+    fun undo() { synchronized(session) { session.results.removeLastOrNull(); session.save() }; rescore() }
+    fun rescore() = if (session.keepsScore) umpire {} else { board = session.board(); push(force = true) }
 
     private fun onPose(p: Pose) = synchronized(lock) { if (p.length >= Pose.MIN_LENGTH) lastSeen = p.tMs; detector.onPose(p) }
 
@@ -111,7 +135,7 @@ class SessionRecorder(private val ctx: Context, root: File, quality: Quality, pr
             if (detector.live) writer.commit(confirmed * 1000)
             synchronized(session) {
                 state = state.copy(live = detector.live, elapsedMs = t - startMs, playMs = session.playMs, bytes = session.bytes, clips = session.clips.size,
-                    playerSeen = t - lastSeen < 1500, moving = t - movedMs < PlayDetector.HANDLED_MS, score = Score.of(session.results))
+                    playerSeen = t - lastSeen < 1500, moving = t - movedMs < PlayDetector.HANDLED_MS, board = board, marks = session.results.size)
             }
             state
         }
@@ -123,6 +147,8 @@ class SessionRecorder(private val ctx: Context, root: File, quality: Quality, pr
     /** Stops and returns the finished session, or null if no play was found. Strokes are measured afterwards, from the clips. */
     fun stop(): Session? {
         sensors.unregisterListener(this); power.removeThermalStatusListener(heat); runCatching { ctx.unregisterReceiver(battery) }
+        // Whatever the umpire has not seen yet is judged with the report.
+        watcher.stopped = true; umpire.shutdownNow(); umpire.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)
         camera.close(); audio.stop()
         synchronized(lock) { detector.finish(now()) }
         video.stop()

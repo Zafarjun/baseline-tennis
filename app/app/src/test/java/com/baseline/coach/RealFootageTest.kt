@@ -73,6 +73,9 @@ class RealFootageTest {
         val r = score(PlayDetector.Tuning()); println(r); assertTrue("must not cut a point in two", r.split == 0)
     }
 
+    /** Prints how patience changes what is kept. */
+    @Test fun tuning() { for ((n, t) in listOf("old" to PlayDetector.Tuning(tailMs = 2500, goneMs = 0), "tail 3.0" to PlayDetector.Tuning(tailMs = 3000), "now" to PlayDetector.Tuning(), "tail 4.0" to PlayDetector.Tuning(tailMs = 4000), "gone 7" to PlayDetector.Tuning(goneMs = 7000))) println("$n: ${score(t)}") }
+
     @Test fun strokes() {
         for (id in listOf("113637", "110452", "115239").filter { javaClass.getResource("/$it.txt.gz") != null }) {
             val f = load(id); val s = StrokeAnalyzer.analyse(f.poses, f.hits)

@@ -13,8 +13,10 @@ class PlayDetector(private val listener: Listener, private val tune: Tuning = Tu
      * [preMs] and [tailMs] are kept either side of the ball; [chainMs] is how long other impacts can carry a point without a stroke.
      * Drop shots are quiet and hit with a slow swing, so once a point is on, a swing of [touch] with any impact counts,
      * and so does running at [run] body lengths a second.
+     * A player who runs out of the picture during a point is usually chasing the ball, so filming goes on for [goneMs], or until they are back,
+     * and impacts that are only heard keep the point going for [farMs].
      */
-    class Tuning(val preMs: Long = 2500, val tailMs: Long = 2500, val quietMs: Long = 6000, val chainMs: Long = 4500, val touch: Float = 1.4f, val run: Float = 1.25f)
+    class Tuning(val preMs: Long = 2500, val tailMs: Long = 3500, val quietMs: Long = 6000, val chainMs: Long = 4500, val touch: Float = 1.4f, val run: Float = 1.25f, val goneMs: Long = 5000, val farMs: Long = 9000)
 
     interface Listener {
         fun onStart(fromMs: Long)
@@ -34,14 +36,18 @@ class PlayDetector(private val listener: Listener, private val tune: Tuning = Tu
     private var until = 0L        // confirmed end of play
     private var lastEnd = Long.MIN_VALUE / 2
     private var movedAt = Long.MIN_VALUE / 2
+    private var seenAt = Long.MIN_VALUE / 2     // when the player was last in the picture
+    private var leftAt = Long.MIN_VALUE / 2     // when they ran out of it during a point
     val live get() = liveFrom >= 0
 
     fun onPose(p: Pose) {
         val q = last
         last = p
+        if (p.length >= Pose.MIN_LENGTH) seenAt = p.tMs
         if (q == null || p.length < Pose.MIN_LENGTH) return
         val dt = (p.tMs - q.tMs) / 1000f
         if (dt <= 0f || dt > 0.3f) return
+        if (!same(q, p)) { track.clear(); return }
         swings.addLast(Swing(p.tMs, swingSpeed(q, p, dt)))
         while (swings.isNotEmpty() && swings.first().t < p.tMs - 3000) swings.removeFirst()
         track.addLast(p); while (track.first().tMs < p.tMs - RUN_MS - 250) track.removeFirst()
@@ -61,7 +67,11 @@ class PlayDetector(private val listener: Listener, private val tune: Tuning = Tu
     fun tick(now: Long) {
         // Wait a moment after each impact so the follow-through has been seen.
         while (pending.isNotEmpty() && pending.first().tMs <= now - SETTLE_MS) judge(pending.removeFirst())
-        if (live && now - max(anchor, until - tune.tailMs) > tune.quietMs) {
+        if (live && now - seenAt in GONE_MS..tune.goneMs) {
+            if (leftAt != seenAt && seenAt > liveFrom && seenAt - anchor < tune.chainMs) leftAt = seenAt
+            if (leftAt == seenAt && now + AFTER_MS > until) { until = now + AFTER_MS; listener.onConfirmed(until) }
+        }
+        if (live && now - max(anchor, until - tune.tailMs) > tune.quietMs && now >= until) {
             val end = until; liveFrom = -1; lastEnd = end; recent.clear(); listener.onEnd(end)
         }
     }
@@ -83,7 +93,8 @@ class PlayDetector(private val listener: Listener, private val tune: Tuning = Tu
         }
         // Other impacts (the opponent, a bounce) extend a point but cannot keep it alive for long.
         val touch = (near.maxOfOrNull { it.speed } ?: 0f) >= tune.touch && h.tMs - anchor < tune.quietMs
-        if (stroke || touch || (unseen && h.level >= LOUD)) anchor = h.tMs
+        val chase = unseen && leftAt == seenAt && h.tMs - leftAt < tune.farMs && h.level >= 12f
+        if (stroke || touch || chase || (unseen && h.level >= LOUD)) anchor = h.tMs
         if (stroke || touch || h.level >= 12f && h.tMs - anchor < tune.chainMs) extend(h.tMs)
     }
 
@@ -98,11 +109,14 @@ class PlayDetector(private val listener: Listener, private val tune: Tuning = Tu
     }
 
     companion object {
-        const val SETTLE_MS = 450L; const val HANDLED_MS = 2500L
+        const val SETTLE_MS = 450L; const val GONE_MS = 700L; const val AFTER_MS = 1500L; const val HANDLED_MS = 2500L
         const val SWING = 2.6f; const val LOUD = 17f; const val RUN_MS = 500L
 
         /** How fast the player covers ground, in body lengths a second. Moving up or down the picture is moving away or closer, which looks slower than it is. */
         fun runSpeed(a: Pose, b: Pose) = kotlin.math.hypot(b.hips.x - a.hips.x, (b.hips.y - a.hips.y) * 3) / ((a.length + b.length) / 2) / ((b.tMs - a.tMs) / 1000f)
+
+        /** False if the tracker jumped to someone else, which would look like a very fast swing. */
+        fun same(a: Pose, b: Pose) = kotlin.math.hypot(b.hips.x - a.hips.x, b.hips.y - a.hips.y) < max(a.length, b.length) * (.4f + 4 * ((b.tMs - a.tMs) / 1000f).coerceIn(0f, .3f)) && b.length / a.length in .55f..1.8f
 
         /** Fastest wrist, relative to the shoulders, in body lengths per second. */
         fun swingSpeed(a: Pose, b: Pose, dt: Float): Float {
